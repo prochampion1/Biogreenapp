@@ -16,7 +16,7 @@ const MODE = {
   chuyen: { title: 'Chuyển kho', verb: 'Đã chuyển', save: 'Lưu phiếu chuyển' },
 };
 const SCAN_TITLE = { '': 'Quét mã vạch', nhap: 'Quét để nhập kho', xuat: 'Quét để xuất kho', chuyen: 'Quét để chuyển kho', kiemke: 'Quét để kiểm đếm' };
-const SCREENS = ['login', 'password', 'home', 'scan', 'form', 'stock', 'kiemke', 'sanxuat', 'phieu', 'dsphieu', 'shopee', 'tem', 'timma', 'dsnhap', 'account'];
+const SCREENS = ['login', 'password', 'home', 'scan', 'form', 'stock', 'kiemke', 'sanxuat', 'phieu', 'dsphieu', 'shopee', 'tem', 'timma', 'dsnhap', 'erp', 'account'];
 const LIST_LIMIT = 60;
 
 const $ = (id) => document.getElementById(id);
@@ -84,6 +84,7 @@ const store = {
 // ───────────────────────── Gọi máy chủ ─────────────────────────
 
 async function api(action, data = {}, { quiet = false } = {}) {
+  if (CFG.ERP) return erpApi(action, data, quiet);
   if (!CFG.API_URL || !/^(https:\/\/|http:\/\/(localhost|127\.0\.0\.1)[:/])/.test(CFG.API_URL)) {
     throw new Error('Chưa cấu hình link máy chủ trong config.js.');
   }
@@ -107,7 +108,9 @@ async function api(action, data = {}, { quiet = false } = {}) {
     }
     if (!j.ok) {
       if (j.code === 'AUTH' && action !== 'login') logout(true);
-      throw new Error(j.error || 'Có lỗi xảy ra.');
+      const e = new Error(j.error || 'Có lỗi xảy ra.');
+      e.code = j.code || '';
+      throw e;
     }
     return j.data;
   } finally {
@@ -237,6 +240,7 @@ const RENDER = {
   tem: renderTem,
   timma: renderTimma,
   dsnhap: () => loadDsNhap(),
+  erp: () => loadErp(),
   account: renderAccount,
 };
 
@@ -365,6 +369,7 @@ async function loadAll({ quiet = false } = {}) {
   setProducts(d.products);
   state.history = d.history;
   state.boms = d.boms || [];
+  state.erpMaster = !!d.erpMaster;
 }
 
 // Màn đăng nhập: điền sẵn tên đăng nhập lần trước + nhờ Chrome điền mật khẩu đã lưu (2026-11-25).
@@ -390,7 +395,50 @@ function savePasswordToBrowser(username, password) {
   } catch (e) { /* bỏ qua */ }
 }
 
+// Che do noi thang ERP: dang nhap bang tai khoan ERP (cookie phien), moi thao tac goi /api/kho/app.
+async function erpApi(action, data, quiet) {
+  if (!quiet) busy(true);
+  const call = async (url, body) => {
+    let res;
+    try {
+      res = await fetch(url, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'erp' }, body: JSON.stringify(body) });
+    } catch (e) {
+      throw new Error('Không kết nối được máy chủ. Kiểm tra mạng rồi thử lại.');
+    }
+    const j = await res.json().catch(() => ({}));
+    if (!res.ok || j.ok === false) {
+      const e = new Error(j.error || 'Có lỗi xảy ra.');
+      e.code = j.code || (res.status === 401 ? 'AUTH' : '');
+      throw e;
+    }
+    return j;
+  };
+  const me = async (username) => {
+    try { return (await call(CFG.API_URL, { action: 'me' })).data; } catch (e) {
+      if (e.code !== 'MUST_CHANGE') throw e;
+      return { token: 'erp', user: { username, name: username, role: STAFF, khos: KHO, active: true, mustChange: true } };
+    }
+  };
+  try {
+    if (action === 'login') {
+      await call('/api/login', { username: data.username, password: data.password, remember: true });
+      return await me(data.username);
+    }
+    if (action === 'changePassword') {
+      await call('/api/password', { current: data.oldPassword, next: data.newPassword });
+      return await me(state.user && state.user.username);
+    }
+    return (await call(CFG.API_URL, { action, data })).data;
+  } catch (e) {
+    if (e.code === 'AUTH' && action !== 'login') logout(true);
+    throw e;
+  } finally {
+    if (!quiet) busy(false);
+  }
+}
+
 function logout(expired = false) {
+  if (CFG.ERP && !expired) fetch('/api/logout', { method: 'POST', credentials: 'same-origin', headers: { 'X-Requested-With': 'erp' } }).catch(() => {});
   stopCamera();
   closeLowAlert();
   store.clear();
@@ -452,6 +500,8 @@ function needsAttention(p) {
 }
 
 function renderHome() {
+  // ERP là sổ chính: các màn trừ kho thẳng trong Sheet bị ẩn
+  document.querySelectorAll('[data-go="shopee"], [data-go="phieu"], [data-go="dsphieu"]').forEach((el) => { if (state.erpMaster) el.hidden = true; });
   const u = state.user;
   const name = u.name || u.username;
   $('h-hello').textContent = 'Chào ' + name;
@@ -477,7 +527,7 @@ function renderHome() {
     }).join('')
     : '<p class="empty">Chưa có mã nào dưới mức tối thiểu. Điền cột "Tồn tối thiểu" ở tab Sản phẩm để app cảnh báo.</p>';
 
-  $('h-dsnhap').hidden = !isAdmin();
+  $('h-dsnhap').hidden = !isAdmin() || state.erpMaster;
   $('h-recent').innerHTML = state.history.length
     ? state.history.slice(0, 6).map((h) => `<div class="recent">
         <span class="q q-${h.type}">${h.type === 'nhap' ? '+' : '−'}${fmt(h.qty)}</span>
@@ -821,8 +871,8 @@ function doneSheet(f, r) {
   const tab = f.mode === 'nhap' ? '"Nhập kho"' : f.mode === 'xuat' ? '"Xuất kho"' : '"Chuyển kho", "Xuất kho" và "Nhập kho"';
   openSheet(`
     <span class="done-ic" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>
-    <h2 id="sheet-title" class="center">${MODE[f.mode].verb} ${fmt(f.qty)} ${esc(p.unit)}</h2>
-    <p class="center muted" style="margin:0">${esc(nice(p.name))}<br>${esc(where)} · đã ghi vào tab ${tab}</p>
+    <h2 id="sheet-title" class="center">${r.pending ? 'Đã gửi' : MODE[f.mode].verb} ${fmt(f.qty)} ${esc(p.unit)}</h2>
+    <p class="center muted" style="margin:0">${esc(nice(p.name))}<br>${esc(where)}${r.pending ? `<br><strong>${esc(r.so)}: chờ kế toán duyệt trên ERP</strong>` : ` · đã ghi vào tab ${tab}`}</p>
     ${stocksGrid(r.product)}
     ${pdfLine(r)}
     <div class="grid2">
@@ -1001,7 +1051,7 @@ function countSheet(p, { fromScan }) {
           if (item) Object.assign(item, { counted: r.counted, diff: r.diff });
           if (state.kk.data) state.kk.data.date = r.date;
           const d = r.diff;
-          toast(`Đã lưu ${fmt(n)} · ${d == null || d === 0 ? 'khớp sổ sách' : (d > 0 ? 'thừa ' : 'thiếu ') + fmt(Math.abs(d))}`);
+          toast(`${r.pending ? 'Đã gửi ' + r.so + ' chờ duyệt:' : 'Đã lưu'} ${fmt(n)} · ${d == null || d === 0 ? 'khớp sổ sách' : (d > 0 ? 'thừa ' : 'thiếu ') + fmt(Math.abs(d))}`);
           closeSheet({ silent: true });
           api('products', {}, { quiet: true }).then(setProducts).catch(() => {});
           if (!fromScan) renderKiemke();
@@ -1049,9 +1099,11 @@ async function renderAccount() {
   const name = u.name || u.username;
   $('ac-me').innerHTML = `<span class="avatar" style="display:flex;align-items:center;justify-content:center">${esc(name.slice(0, 1).toUpperCase())}</span>
     <span class="grow"><strong>${esc(name)}</strong> <span class="muted">· ${esc(u.username)}</span><br><span class="small muted">${esc(u.role)} · ${u.khos.length === KHO.length ? 'mọi kho' : esc(u.khos.join(', '))}</span></span>`;
-  $('ac-add').hidden = !isAdmin();
-  $('ac-admin').hidden = !isAdmin();
-  if (isAdmin()) await loadUsers();
+  // Che do ERP: tai khoan quan ly tren ERP (Nguoi dung), khong quan ly trong app
+  const manage = isAdmin() && !CFG.ERP;
+  $('ac-add').hidden = !manage;
+  $('ac-admin').hidden = !manage;
+  if (manage) await loadUsers();
 }
 
 let users = [];
@@ -1286,6 +1338,7 @@ function produceSheet(p) {
             <h2 id="sheet-title" class="center">Đã làm ra ${fmt(r.qty)} ${esc(p.unit)}</h2>
             <p class="center muted" style="margin:0">${esc(nice(p.name))}<br>Nhập vào ${esc(r.out)} · lệnh ${esc(r.so)}</p>
             <div class="card list">${r.used.map((u) => `<div class="bom-line"><span class="grow">${esc(nice(u.name))}</span><span class="num">−${fmt(u.qty)} ${esc(u.unit)}</span></div>`).join('')}</div>
+            ${sxErpLine(r.erp)}
             ${pdfLine(r)}
             <button class="btn btn-primary" data-act="close">Xong</button>`, { actions: { close: () => closeSheet() } });
         } catch (err) {
@@ -2200,6 +2253,247 @@ $('dn-list').addEventListener('click', async (e) => {
     b.disabled = false;
   }
 });
+
+// ───────────────────────── Phiếu ERP chờ thủ kho xác nhận ─────────────────────────
+// Xuất: phiếu giao hàng nháp trên ERP. Nhập: đơn mua đã duyệt còn hàng chưa nhận.
+// Thủ kho sửa số thực giao / thực nhận rồi xác nhận: ERP ghi sổ trước, rồi app ghi Xuất kho / Nhập kho vào Sheet.
+
+const er = { data: null, tab: 'out', error: '' };
+
+// Kết quả gửi lệnh sản xuất sang ERP (null = app chưa kết nối ERP)
+function sxErpLine(e) {
+  if (!e) return '';
+  if (e.error) return `<p class="alert" role="alert">Chưa lên ERP: ${esc(e.error)}<br>Sổ app đã ghi. Sửa xong vào <strong>Xác nhận phiếu ERP → Sản xuất</strong> bấm Gửi lại.</p>`;
+  return `<p class="center muted" style="margin:0">Đã lên ERP: ${esc(e.no)}${e.mi_no ? ' · xuất NL ' + esc(e.mi_no) : ''}</p>`;
+}
+
+async function loadErp(force) {
+  renderErp();
+  if (er.data && !force) return;
+  try {
+    er.data = await api('erpQueue');
+    er.error = '';
+  } catch (err) {
+    er.error = err.message;
+  }
+  if (state.current === 'erp') renderErp();
+}
+
+const erDate = (iso) => (iso ? String(iso).slice(0, 10).split('-').reverse().join('/') : '');
+const erTitle = (x) => (x.order_no ? `Giao theo đơn ${x.order_no}` : x.shopee ? 'Đơn Shopee (phiếu tổng)' : `Phiếu giao #${x.id}`);
+
+function renderErp() {
+  const d = er.data;
+  const n = (k) => (d ? ` (${d[k].length})` : '');
+  $('er-tabs').innerHTML = `<button data-t="out" aria-pressed="${er.tab === 'out'}">Xuất · giao hàng${n('deliveries')}</button>
+    <button data-t="in" aria-pressed="${er.tab === 'in'}">Nhập · đơn mua${n('receipts')}</button>
+    <button data-t="sx" aria-pressed="${er.tab === 'sx'}">Sản xuất lỗi${n('production')}</button>`;
+  if (!d) {
+    $('er-list').innerHTML = er.error ? `<p class="alert" role="alert">${esc(er.error)}</p>` : '<p class="more">Đang tải từ ERP…</p>';
+    return;
+  }
+  const err = er.error ? `<p class="alert" role="alert">${esc(er.error)}</p>` : '';
+  if (er.tab === 'out') {
+    $('er-list').innerHTML = err + (d.deliveries.length
+      ? d.deliveries.map((x) => `<button class="card dp-item" data-out="${x.id}"><strong>${esc(erTitle(x))}</strong>
+          <span>${esc(x.partner || 'Không ghi khách')}</span>
+          <span>${esc(erDate(x.date))} · ${fmt(x.lines.length)} dòng · ${esc(x.warehouse || 'chưa chọn kho')}</span></button>`).join('')
+      : '<p class="more">Không có phiếu giao hàng nào chờ xác nhận.</p>');
+  } else if (er.tab === 'sx') {
+    $('er-list').innerHTML = err + (d.production.length
+      ? d.production.map((x) => `<div class="card dp-item"><strong>${esc(x.so)} · ${fmt(x.qty)} ${esc(x.code)}</strong>
+          <span>${esc(nice(x.name))}</span>
+          <span>${esc(erDate(x.date))} · vào ${esc(x.out)} · ${esc(x.who)}</span>
+          <p class="alert" role="alert" style="margin:6px 0">${esc(x.error)}</p>
+          <button class="btn btn-ghost" data-sx="${esc(x.so)}">Gửi lại ERP</button></div>`).join('')
+      : '<p class="more">Không có lệnh sản xuất nào bị lỗi khi gửi ERP.</p>');
+  } else {
+    $('er-list').innerHTML = err + (d.receipts.length
+      ? d.receipts.map((x) => `<button class="card dp-item" data-in="${x.id}"><strong>Đơn mua ${esc(x.no)}</strong>
+          <span>${esc(x.partner || 'Không ghi nhà cung cấp')}</span>
+          <span>${esc(erDate(x.date))} · ${fmt(x.lines.length)} mã còn chờ nhận</span></button>`).join('')
+      : '<p class="more">Không có đơn mua nào chờ nhận hàng.</p>');
+  }
+}
+
+function erWhChips(list, cur) {
+  return list.map((w) => `<button type="button" class="chip" role="radio" aria-checked="${cur === w.id}" data-act="wh" data-wh="${w.id}">${esc(w.name)}${w.appKho ? '' : '<small>chỉ có trên ERP</small>'}</button>`).join('');
+}
+
+// Gửi xác nhận; ERP báo số lẻ túi thì hỏi lại rồi gửi kèm confirmFractional (cùng clientId, không ghi 2 lần).
+async function erSend(action, payload, errId) {
+  showError(errId, '');
+  try {
+    return await api(action, payload);
+  } catch (err) {
+    if (err.code === 'FRACTIONAL' && window.confirm(err.message.replace(/^ERP:\s*/, '') + '\n\nVẫn xác nhận?')) {
+      return erSend(action, Object.assign({}, payload, { confirmFractional: true }), errId);
+    }
+    showError(errId, err.message);
+    return null;
+  }
+}
+
+function erDone(r, title) {
+  const m = r.mirror || {};
+  const mirrorText = m.off ? 'Không trừ / cộng tồn trong app (đã chọn bỏ qua).'
+    : m.already ? 'Phiếu này đã ghi vào sổ app từ trước, không ghi lại.'
+    : m.written ? `Đã ghi ${fmt(m.written)} dòng vào sổ app (${esc(r.kho)}).` : (m.reason || 'Không có dòng nào ghi vào sổ app.');
+  const skipped = m.skipped && m.skipped.length ? `<p class="alert">Mã không có trong app, chỉ ghi trên ERP: ${esc(m.skipped.join(', '))}</p>` : '';
+  openSheet(`<span class="done-ic" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>
+    <h2 id="sheet-title" class="center">${esc(title)}</h2>
+    <p class="center muted" style="margin:0">ERP số <b>${esc(r.no)}</b> · ${esc(r.warehouse || r.kho)}${r.partner ? '<br>' + esc(r.partner) : ''}</p>
+    <div class="card list">${r.lines.map((l) => `<div class="bom-line"><span class="grow">${esc(nice(l.stock_name || l.name))}<br><span class="mono">${esc(l.stock_code)}</span></span>
+      <span class="num"><b>${fmt(l.stock_qty)}</b> ${esc(l.stock_unit || '')}</span></div>`).join('')}</div>
+    <p class="muted small" style="margin:0">${mirrorText}</p>
+    ${skipped}
+    ${r.remainder_id ? '<p class="muted small" style="margin:0">Phần giao thiếu đã để lại thành 1 phiếu giao nháp mới trên ERP.</p>' : ''}
+    ${m.written ? pdfLine(r) : ''}
+    <button class="btn btn-primary" data-act="close">Xong</button>`, { actions: { close: () => closeSheet() } });
+  er.data = null;
+  loadErp(true);
+  loadAll({ quiet: true }).catch(() => {});
+  refreshHistory();
+}
+
+function erQtyRow(key, l, val, info) {
+  return `<div class="bom-line er-line" data-k="${esc(key)}">
+    <span class="grow">${esc(nice(l.name))}<br><span class="mono">${esc(l.product_code)}</span><br><small>${info}</small></span>
+    <span class="num"><label class="sr-only" for="er-q-${esc(key)}">Số thực tế</label>
+      <input class="er-qty" id="er-q-${esc(key)}" data-q="${esc(key)}" inputmode="decimal" autocomplete="off" value="${esc(String(val))}"><br><small>${esc(l.unit)}</small></span>
+  </div>`;
+}
+
+function erReadQty(list, keyOf, errId) {
+  const out = [];
+  for (const l of list) {
+    const v = parseQty($('er-q-' + keyOf(l)).value);
+    if (Number.isNaN(v) || v < 0) { showError(errId, `Số lượng của ${l.product_code} không hợp lệ.`); return null; }
+    out.push({ l, qty: v });
+  }
+  return out;
+}
+
+function erDeliverSheet(x) {
+  const whs = er.data.warehouses.filter((w) => w.allowed && w.sellable);
+  if (!whs.length) { toast('Tài khoản của bạn không được xuất ở kho bán hàng.', true); return; }
+  const s = { wh: whs.some((w) => w.id === x.warehouse_id) ? x.warehouse_id : whs[0].id, mirror: !x.shopee, clientId: uuid() };
+  const info = (l) => {
+    const conv = l.per !== 1 ? `= ${fmt(l.qty / l.per)} ${esc(l.stock_unit)} ${esc(l.stock_code)} · ` : '';
+    const app = !l.inApp ? '<b>mã chưa có trong app</b>' : l.appStock == null ? '' : `app còn ${fmt(l.appStock)} ${esc(l.stock_unit)}`;
+    return `Phiếu: <b>${fmt(l.qty)}</b> · ${conv}${app}`;
+  };
+  openSheet(`<div class="sx">
+    <h2 id="sheet-title">${esc(erTitle(x))}</h2>
+    <p class="dp-info">${esc(x.partner || 'Không ghi khách')} · lập ${esc(erDate(x.date))}${x.note ? '<br>' + esc(x.note) : ''}</p>
+    <span class="label">Xuất từ kho</span>
+    <div class="chips" id="er-wh" role="radiogroup">${erWhChips(whs, s.wh)}</div>
+    <div class="row-between"><span class="label">Số thực giao</span><button class="link" data-act="full">Giao đủ cả phiếu</button></div>
+    <p class="muted small" style="margin:0">Giao thiếu thì sửa số. Không giao dòng nào thì để 0.</p>
+    <div class="card list" id="er-lines">${x.lines.map((l) => erQtyRow(l.line_no, l, l.qty, info(l))).join('')}</div>
+    <label class="check"><input type="checkbox" id="er-mirror" ${s.mirror ? 'checked' : ''}> Trừ luôn tồn trong app kho</label>
+    ${x.shopee ? '<p class="muted small" style="margin:0">Phiếu Shopee: nếu các đơn này đã trừ bằng "Xuất theo đơn Shopee" thì bỏ chọn ô trên để không trừ app 2 lần.</p>' : ''}
+    <div class="field"><label for="er-note">Ghi chú</label><input id="er-note" placeholder="Không bắt buộc" autocomplete="off"></div>
+    <p class="alert" id="er-err" role="alert" hidden></p>
+    <button class="btn btn-primary btn-lg" data-act="go">Xác nhận đã xuất kho</button>
+  </div>`, {
+    actions: {
+      wh: (btn) => { s.wh = Number(btn.dataset.wh); $('er-wh').innerHTML = erWhChips(whs, s.wh); },
+      full: () => x.lines.forEach((l) => { $('er-q-' + l.line_no).value = String(l.qty); }),
+      go: async (btn) => {
+        const got = erReadQty(x.lines, (l) => l.line_no, 'er-err');
+        if (!got) return;
+        if (got.every((g) => g.qty === 0)) { showError('er-err', 'Chưa giao dòng nào.'); return; }
+        const over = got.find((g) => g.qty > g.l.qty);
+        if (over) { showError('er-err', `${over.l.product_code}: giao nhiều hơn phiếu (${fmt(over.l.qty)}). Muốn giao thêm phải sửa đơn trên ERP.`); return; }
+        const short = got.filter((g) => g.qty < g.l.qty);
+        if (short.length && !window.confirm(`Giao thiếu ${short.length} dòng so với phiếu. ${x.order_no ? 'Phần thiếu vẫn còn trên đơn bán.' : 'Phần thiếu sẽ để lại thành phiếu giao nháp mới.'}\n\nXác nhận?`)) return;
+        btn.disabled = true;
+        const r = await erSend('erpDeliver', { id: x.id, warehouse_id: s.wh, mirror: $('er-mirror').checked, note: $('er-note').value,
+          clientId: s.clientId, lines: got.map((g) => ({ line_no: g.l.line_no, qty: g.qty })) }, 'er-err');
+        if (r) erDone(r, 'Đã xác nhận xuất kho'); else if ($('er-err')) btn.disabled = false;
+      },
+    },
+  });
+}
+
+function erReceiveSheet(x) {
+  const whs = er.data.warehouses.filter((w) => w.allowed);
+  if (!whs.length) { toast('Tài khoản của bạn chưa được làm ở kho nào.', true); return; }
+  const last = Number(store.get('kho.last.erpin'));
+  const s = { wh: whs.some((w) => w.id === last) ? last : (whs.find((w) => w.id === x.warehouse_id) || whs[0]).id, clientId: uuid() };
+  const key = (l) => 'l' + l.line_no;
+  const info = (l) => `Đặt <b>${fmt(l.ordered)}</b>${l.received ? ` · đã nhận ${fmt(l.received)}` : ''} · còn <b>${fmt(l.remaining)}</b>${l.inApp ? '' : ' · <b>mã chưa có trong app</b>'}`;
+  openSheet(`<div class="sx">
+    <h2 id="sheet-title">Nhận hàng đơn ${esc(x.no)}</h2>
+    <p class="dp-info">${esc(x.partner || 'Không ghi nhà cung cấp')} · đặt ${esc(erDate(x.date))}${x.note ? '<br>' + esc(x.note) : ''}</p>
+    <span class="label">Nhập vào kho</span>
+    <div class="chips" id="er-wh" role="radiogroup">${erWhChips(whs, s.wh)}</div>
+    <div class="row-between"><span class="label">Số thực nhận</span><button class="link" data-act="zero">Đặt tất cả về 0</button></div>
+    <p class="muted small" style="margin:0">Đếm hàng thực tế rồi sửa số. Hàng chưa về để 0, lần sau nhận tiếp. Nhận dư tối đa 10%.</p>
+    <div class="card list" id="er-lines">${x.lines.map((l) => erQtyRow(key(l), l, l.remaining, info(l))).join('')}</div>
+    <label class="check"><input type="checkbox" id="er-mirror" checked> Cộng luôn tồn trong app kho</label>
+    <div class="field"><label for="er-note">Ghi chú</label><input id="er-note" placeholder="Không bắt buộc, vd số phiếu giao của NCC" autocomplete="off"></div>
+    <p class="alert" id="er-err" role="alert" hidden></p>
+    <button class="btn btn-primary btn-lg" data-act="go">Xác nhận đã nhận hàng</button>
+  </div>`, {
+    actions: {
+      wh: (btn) => { s.wh = Number(btn.dataset.wh); $('er-wh').innerHTML = erWhChips(whs, s.wh); },
+      zero: () => x.lines.forEach((l) => { $('er-q-' + key(l)).value = '0'; }),
+      go: async (btn) => {
+        const got = erReadQty(x.lines, key, 'er-err');
+        if (!got) return;
+        const pos = got.filter((g) => g.qty > 0);
+        if (!pos.length) { showError('er-err', 'Chưa nhập số lượng nhận.'); return; }
+        const over = pos.find((g) => g.qty > g.l.remaining * 1.1 + 1e-9);
+        if (over) { showError('er-err', `${over.l.product_code}: nhận ${fmt(over.qty)} vượt quá số còn lại ${fmt(over.l.remaining)} hơn 10%. Báo bộ phận mua sửa đơn.`); return; }
+        const wh = whs.find((w) => w.id === s.wh);
+        if (!window.confirm(`Nhập ${pos.length} mã vào ${wh.name}?`)) return;
+        btn.disabled = true;
+        // Cung 1 ma nhieu dong thi gop lai, ERP tu chia vao tung dong don
+        const sum = new Map();
+        pos.forEach((g) => sum.set(g.l.product_code, (sum.get(g.l.product_code) || 0) + g.qty));
+        const r = await erSend('erpReceive', { poId: x.id, warehouse_id: s.wh, mirror: $('er-mirror').checked, note: $('er-note').value,
+          clientId: s.clientId, lines: [...sum].map(([product_code, qty]) => ({ product_code, qty })) }, 'er-err');
+        if (r) { store.set('kho.last.erpin', s.wh); erDone(r, 'Đã xác nhận nhận hàng'); } else if ($('er-err')) btn.disabled = false;
+      },
+    },
+  });
+}
+
+$('er-tabs').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-t]');
+  if (b) { er.tab = b.dataset.t; renderErp(); }
+});
+$('er-refresh').addEventListener('click', () => loadErp(true));
+$('sheet').addEventListener('input', (e) => {
+  if (e.target.classList.contains('er-qty') && $('er-err')) showError('er-err', '');
+});
+$('er-list').addEventListener('click', (e) => {
+  if (!er.data) return;
+  const o = e.target.closest('[data-out]');
+  if (o) { const x = er.data.deliveries.find((d) => d.id === Number(o.dataset.out)); if (x) erDeliverSheet(x); return; }
+  const i = e.target.closest('[data-in]');
+  if (i) { const x = er.data.receipts.find((d) => d.id === Number(i.dataset.in)); if (x) erReceiveSheet(x); return; }
+  const sx = e.target.closest('[data-sx]');
+  if (sx) erProdRetry(sx);
+});
+
+async function erProdRetry(btn) {
+  const so = btn.dataset.sx;
+  const x = er.data.production.find((p) => p.so === so);
+  btn.disabled = true;
+  btn.textContent = 'Đang gửi…';
+  try {
+    const r = await api('erpProdRetry', { so });
+    er.data.production = er.data.production.filter((p) => p.so !== so);
+    renderErp();
+    window.alert(`${so}: ${r.already ? 'đã có trên ERP từ trước' : 'đã lên ERP'} (${r.no}).`);
+  } catch (err) {
+    if (x) x.error = err.message.replace(/^ERP:\s*/, '');
+    renderErp();
+  }
+}
 
 // ───────────────────────── Sự kiện chung + khởi động ─────────────────────────
 

@@ -86,6 +86,7 @@
       <button class="tile wide" data-go="timma"><span class="tile-ic t-tem" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2M8.5 9v4M11 9v4M13.5 9v4"/></svg></span><strong>Tìm mã</strong><span>Gõ tên, hiện mã vạch để quét</span></button>
       <button class="tile" data-go="phieu" hidden><span class="tile-ic t-xuat" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 8h4l2-3h4l2 3h4v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg></span><strong>Chụp phiếu xuất</strong><span>Chụp phiếu ECOUNT, kiểm tra rồi trừ kho</span></button>
       <button class="tile wide" data-go="shopee"><span class="tile-ic t-xuat" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 8h14l-1 12H6z"/><path d="M9 8a3 3 0 0 1 6 0"/></svg></span><strong>Xuất theo đơn Shopee</strong><span>Chọn file Excel Shopee, trừ kho các đơn đã đóng kiện</span></button>
+      <button class="tile wide" data-go="erp"><span class="tile-ic t-nhap" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z"/><path d="M15 3v4h4M9 13l2 2 4-4"/></svg></span><strong>Xác nhận phiếu ERP</strong><span>Phiếu giao hàng và đơn mua chờ thủ kho xác nhận</span></button>
     </div>
     <section class="stack-sm">
       <div class="row-between"><h2>Cần chú ý <span class="h-count" id="h-low-n" hidden></span></h2><button class="link" data-go="stock">Xem tồn kho</button></div>
@@ -251,6 +252,17 @@
     <button class="btn btn-primary btn-lg" id="sp-save" disabled>Trừ kho</button>
     <button class="btn btn-ghost" id="sp-again">Chọn file khác</button>
   </div>
+</section>
+
+<!-- Phiếu ERP chờ thủ kho xác nhận (giao hàng / nhận hàng mua) -->
+<section class="screen" id="s-erp" hidden>
+  <header class="bar">
+    <button class="icon-btn" data-back aria-label="Quay lại"><svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg></button>
+    <h1>Phiếu ERP chờ xác nhận</h1>
+    <button class="icon-btn" id="er-refresh" aria-label="Tải lại"><svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5"/></svg></button>
+  </header>
+  <div class="pad stack-sm"><div class="pills" id="er-tabs"></div></div>
+  <main class="content stack-sm" id="er-list"></main>
 </section>
 
 <!-- Quản lý phiếu ECOUNT đã xuất -->

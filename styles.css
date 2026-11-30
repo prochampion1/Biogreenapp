@@ -326,3 +326,8 @@ h2 { font-size: 16px; font-weight: 700; }
 .sp-order .grow { min-width: 0; overflow-wrap: anywhere; }
 .bom-line.bad, .bom-line.bad .small { color: var(--red-ink); }
 #s-shopee details summary { cursor: pointer; font-weight: 600; padding: 6px 0; }
+
+/* Phiếu ERP: ô số thực giao / thực nhận */
+.er-qty { width: 104px; height: 44px; border-radius: 10px; border: 1.5px solid var(--line-strong); background: var(--surface); padding: 0 10px; font-size: 16px; text-align: right; }
+.er-qty:focus { border-color: var(--accent); outline: none; }
+.er-line { padding: 8px 0; }
